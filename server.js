@@ -1,5 +1,6 @@
 /* TokenWise v2 — Real KPLC data server with usage tracking & analytics. */
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -8,7 +9,8 @@ const { syncKplcAccount, TARIFF_BANDS, FIXED_CHARGE_PER_MONTH, estimateCostForUn
 const ROOT = __dirname;
 const ALLOWED_STATIC_FILES = new Set(['index.html', 'app.js', 'styles.css', 'alerts.css']);
 const UI_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+const MAX_BODY_BYTES = 64 * 1024;
 
 function loadDotEnv(envPath) {
   if (!fs.existsSync(envPath)) return;
@@ -38,7 +40,7 @@ function resolveSecret(dataDir) {
     } catch { /* fall through */ }
   }
   const generated = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(configPath, JSON.stringify({ ingestKey: generated }, null, 2) + '\n');
+  fs.writeFileSync(configPath, JSON.stringify({ ingestKey: generated }, null, 2) + '\n', { mode: 0o600 });
   return generated;
 }
 
@@ -49,11 +51,10 @@ function isLoopbackAddress(addr) {
 
 function createAppServer(options = {}) {
   const dataDir = options.dataDir || process.env.TOKENWISE_DATA_DIR || path.join(ROOT, 'data');
-  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
   const secret = options.secret || resolveSecret(dataDir);
   const fetchImpl = options.fetchImpl || globalThis.fetch;
-  const allowLanUi = Boolean(options.allowLanUi ?? process.env.TOKENWISE_ALLOW_LAN_UI === '1');
 
   const PURCHASES_FILE = path.join(dataDir, 'sms-purchases.json');
   const STATE_FILE = path.join(dataDir, 'tracker-state.json');
@@ -85,12 +86,26 @@ function createAppServer(options = {}) {
   }
 
   function writeJson(file, value) {
-    fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+    const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+      fs.renameSync(temporary, file);
+    } finally {
+      if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+    }
   }
 
   if (!fs.existsSync(PURCHASES_FILE)) writeJson(PURCHASES_FILE, []);
   if (!fs.existsSync(STATE_FILE)) writeJson(STATE_FILE, defaultState());
   if (!fs.existsSync(USAGE_LOG_FILE)) writeJson(USAGE_LOG_FILE, []);
+
+  for (const file of [STATE_FILE, PURCHASES_FILE]) {
+    const saved = readJson(file, null);
+    const purchases = file === STATE_FILE ? saved?.purchases : saved;
+    if (!Array.isArray(purchases) || !purchases.some(p => p && Object.hasOwn(p, 'tokenFull'))) continue;
+    const redacted = purchases.map(redactPurchaseToken);
+    writeJson(file, file === STATE_FILE ? { ...saved, purchases: redacted } : redacted);
+  }
 
   const sseClients = new Set();
   const rateMap = new Map();
@@ -152,17 +167,39 @@ function createAppServer(options = {}) {
   }
 
   function readJsonBody(req, res, cb) {
+    if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return send(res, 415, { error: 'Expected application/json' });
+    }
     const chunks = [];
-    req.on('data', c => { if (chunks.length < 50) chunks.push(c); });
-    req.on('end', () => {
+    let bytes = 0;
+    req.on('data', chunk => {
+      bytes += chunk.length;
+      if (bytes > MAX_BODY_BYTES) {
+        if (!res.writableEnded) send(res, 413, { error: 'Request body too large' });
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', async () => {
+      if (res.writableEnded) return;
+      let body;
       try {
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        cb(body);
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
-        send(res, 400, { error: 'Invalid JSON body' });
+        return send(res, 400, { error: 'Invalid JSON body' });
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return send(res, 400, { error: 'Expected a JSON object' });
+      }
+      try {
+        await cb(body);
+      } catch {
+        if (!res.headersSent) send(res, 500, { error: 'Unable to process request' });
       }
     });
-    req.on('error', () => send(res, 400, { error: 'Request error' }));
+    req.on('error', () => {
+      if (!res.headersSent) send(res, 400, { error: 'Request error' });
+    });
   }
 
   function broadcast(eventName, payload) {
@@ -368,7 +405,7 @@ function createAppServer(options = {}) {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     const cfg = readJson(KPLC_CONFIG_FILE, {});
     const mins = Number(cfg.pollMinutes || 0);
-    if (mins > 0 && cfg.meterNumber) {
+    if ([5, 15, 30, 60].includes(mins) && cfg.meterNumber && (cfg.allowThirdParty === true || cfg.bearerToken)) {
       pollTimer = setInterval(() => {
         runKplcSync().catch(err => console.error('Auto-sync error:', err.message));
       }, mins * 60_000);
@@ -406,22 +443,42 @@ function createAppServer(options = {}) {
   }
 
   // Tick usage daily at startup and on a 1-hour interval
-  setTimeout(tickDailyUsage, 2000);
+  const initialUsageTick = setTimeout(tickDailyUsage, 2000);
   const usageTicker = setInterval(tickDailyUsage, 3600_000);
   if (typeof usageTicker.unref === 'function') usageTicker.unref();
 
   // ─── HTTP Server ───
-  const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    
-    // Loopback / LAN check for UI
-    if (!url.pathname.startsWith('/api/ingest') && !url.pathname.startsWith('/api/')) {
-      if (!allowLanUi && !isLoopbackAddress(req.socket?.remoteAddress)) {
-        return send(res, 403, { error: 'UI is localhost-only' });
+  function handleRequest(req, res, bridgeOnly = false) {
+    if (!req.url?.startsWith('/') || req.url.startsWith('//')) {
+      return send(res, 400, { error: 'Invalid request target' });
+    }
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch {
+      return send(res, 400, { error: 'Invalid request target' });
+    }
+    if (bridgeOnly) {
+      if (req.method !== 'POST' || req.url !== '/api/ingest') {
+        return send(res, 404, { error: 'Not found' });
+      }
+    } else {
+      const host = req.headers.host || '';
+      const validHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$/i.test(host);
+      if (!isLoopbackAddress(req.socket.remoteAddress) || !validHost) {
+        return send(res, 403, { error: 'Dashboard and API are localhost-only' });
+      }
+      const origin = req.headers.origin;
+      if ((origin && origin !== `http://${host}`) || req.headers['sec-fetch-site'] === 'cross-site') {
+        return send(res, 403, { error: 'Cross-origin requests are blocked' });
       }
     }
 
     if (rateLimited(req, res)) return;
+
+    if (req.method === 'GET' && url.pathname === '/health') {
+      return send(res, 200, { status: 'ok' });
+    }
 
     // ── SSE Stream ──
     if (req.method === 'GET' && url.pathname === '/api/stream') {
@@ -454,9 +511,30 @@ function createAppServer(options = {}) {
         }
         if (body.alertAt !== undefined) state.alertAt = Math.max(0.5, Number(body.alertAt) || 5);
         if (body.readingDate && !state.meterReadings?.length) state.readingDate = String(body.readingDate).slice(0, 20);
-        if (Array.isArray(body.appliances)) state.appliances = body.appliances;
-        if (Array.isArray(body.purchases)) state.purchases = body.purchases;
-        if (body.dailyUsage && typeof body.dailyUsage === 'object') state.dailyUsage = body.dailyUsage;
+        if (Array.isArray(body.appliances)) {
+          if (!body.appliances.every(app => app && typeof app.name === 'string' &&
+              app.name.length <= 120 && Number.isFinite(app.watts) && app.watts >= 0 &&
+              Number.isFinite(app.hours) && app.hours >= 0 && app.hours <= 24)) {
+            return send(res, 400, { error: 'Invalid appliance details' });
+          }
+          state.appliances = body.appliances.map(({ name, watts, hours }) => ({ name, watts, hours }));
+        }
+        if (Array.isArray(body.purchases)) {
+          if (!body.purchases.every(p => p && typeof p.id === 'string' &&
+              Number.isFinite(p.units) && p.units > 0 &&
+              (p.amount === undefined || (Number.isFinite(p.amount) && p.amount >= 0)))) {
+            return send(res, 400, { error: 'Invalid purchase details' });
+          }
+          state.purchases = body.purchases.map(redactPurchaseToken);
+        }
+        if (body.dailyUsage && typeof body.dailyUsage === 'object') {
+          const entries = Object.entries(body.dailyUsage);
+          if (!entries.every(([date, entry]) => /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+              entry && Number.isFinite(entry.used) && Number.isFinite(entry.cost))) {
+            return send(res, 400, { error: 'Invalid daily usage details' });
+          }
+          state.dailyUsage = Object.fromEntries(entries);
+        }
         state.updatedAt = new Date().toISOString();
         writeJson(STATE_FILE, state);
         const full = getFullState();
@@ -545,6 +623,11 @@ function createAppServer(options = {}) {
       return readJsonBody(req, res, body => {
         const state = readJson(STATE_FILE, defaultState);
         const date = body.date || new Date().toISOString().slice(0, 10);
+        if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+            !Number.isFinite(Date.parse(date)) ||
+            new Date(date).toISOString().slice(0, 10) !== date) {
+          return send(res, 400, { error: 'Enter a valid usage date' });
+        }
         const used = Math.max(0, Number(body.used) || 0);
         const cost = Number(body.cost) || Number(estimateCostForUnits(used).toFixed(0));
         
@@ -573,7 +656,8 @@ function createAppServer(options = {}) {
       const cfg = readJson(KPLC_CONFIG_FILE, {});
       return send(res, 200, {
         meterNumber: cfg.meterNumber || '',
-        pollMinutes: Number(cfg.pollMinutes || 15),
+        pollMinutes: Number(cfg.pollMinutes ?? 0),
+        allowThirdParty: cfg.allowThirdParty === true,
         hasBearerToken: Boolean(cfg.bearerToken),
         status: readJson(KPLC_STATUS_FILE, null)
       });
@@ -583,15 +667,19 @@ function createAppServer(options = {}) {
       return readJsonBody(req, res, async body => {
         const current = readJson(KPLC_CONFIG_FILE, {});
         const meterNumber = String(body.meterNumber ?? current.meterNumber ?? '').trim();
-        const pollMinutes = Number(body.pollMinutes ?? current.pollMinutes ?? 15);
+        const pollMinutes = Number(body.pollMinutes ?? current.pollMinutes ?? 0);
         const bearerToken = body.bearerToken === undefined
           ? (current.bearerToken || '')
           : String(body.bearerToken || '').trim();
+        if ((meterNumber && !/^\d{6,24}$/.test(meterNumber)) ||
+            (body.bearerToken !== undefined && bearerToken && !/^(?:Bearer )?[!-~]{1,8192}$/i.test(bearerToken))) {
+          return send(res, 400, { error: 'Check the meter number and portal token' });
+        }
         const nextCfg = {
           meterNumber,
-          pollMinutes: Number.isFinite(pollMinutes) && pollMinutes >= 0 ? pollMinutes : 15,
+          pollMinutes: [0, 5, 15, 30, 60].includes(pollMinutes) ? pollMinutes : 0,
           bearerToken,
-          baseUrl: current.baseUrl || undefined
+          allowThirdParty: (body.allowThirdParty ?? current.allowThirdParty) === true
         };
         writeJson(KPLC_CONFIG_FILE, nextCfg);
 
@@ -606,6 +694,7 @@ function createAppServer(options = {}) {
           meterNumber: nextCfg.meterNumber,
           pollMinutes: nextCfg.pollMinutes,
           hasBearerToken: Boolean(nextCfg.bearerToken),
+          allowThirdParty: nextCfg.allowThirdParty,
           sync: syncResult
         });
       });
@@ -618,48 +707,18 @@ function createAppServer(options = {}) {
       return;
     }
 
-    // ── Scraper-based sync (uses Puppeteer with real browser) ──
-    if (req.method === 'POST' && url.pathname === '/api/kplc/scrape') {
-      return readJsonBody(req, res, async body => {
-        try {
-          const { scrapeKplcPortal } = require('./kplc-scraper');
-          const cfg = readJson(KPLC_CONFIG_FILE, {});
-          const result = await scrapeKplcPortal({
-            meterNumber: body.meterNumber || cfg.meterNumber,
-            username: body.username,
-            password: body.password,
-            headless: body.headless !== false,
-            chromePath: body.chromePath
-          });
-          if (result.ok && result.purchases.length > 0) {
-            const storedPurchases = readJson(PURCHASES_FILE, []);
-            const known = new Set(storedPurchases.map(p => p.id).filter(Boolean));
-            const newlyAdded = [];
-            for (const p of result.purchases) {
-              if (!known.has(p.id)) {
-                storedPurchases.push(p);
-                newlyAdded.push(p);
-                known.add(p.id);
-              }
-            }
-            if (newlyAdded.length > 0) {
-              writeJson(PURCHASES_FILE, storedPurchases);
-              mergePurchasesIntoState(newlyAdded);
-            }
-            result.addedCount = newlyAdded.length;
-          }
-          return send(res, 200, result);
-        } catch (err) {
-          return send(res, 500, { ok: false, status: 'error', message: err.message });
-        }
-      });
-    }
-
     // ── SMS Ingest (kept for backward compat) ──
     if (req.method === 'POST' && url.pathname === '/api/ingest') {
       return readJsonBody(req, res, body => {
-        if (!body.secret || !sameSecret(body.secret)) {
+        const authorization = req.headers.authorization;
+        const bridgeKey = authorization === undefined ? body.secret : authorization.match(/^Bearer (.+)$/i)?.[1];
+        if (!sameSecret(bridgeKey)) {
           return send(res, 401, { error: 'Invalid ingest key' });
+        }
+        const receivedAt = new Date().toISOString();
+        const timestamp = body.timestamp === undefined ? receivedAt : body.timestamp;
+        if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp)) || Date.parse(timestamp) > Date.now()) {
+          return send(res, 400, { error: 'Enter a valid receipt timestamp' });
         }
         const parsed = readReceiptDetails(body.message);
         if (!parsed?.amount || !parsed.units) return send(res, 422, { error: 'Could not parse receipt' });
@@ -667,16 +726,20 @@ function createAppServer(options = {}) {
         const duplicate = parsed.tokenFingerprint && state.purchases.find(purchase =>
           purchaseTokenFingerprint(purchase) === parsed.tokenFingerprint
         );
-        if (duplicate) return send(res, 200, { ok: true, duplicate: true, purchase: duplicate });
+        if (duplicate) {
+          const { amount, units, tokenLast4 } = duplicate;
+          return send(res, 200, { ok: true, duplicate: true, purchase: { amount, units, tokenLast4 } });
+        }
         const id = crypto.createHash('sha256')
           .update(`sms|${parsed.amount}|${parsed.units}|${Date.now()}`)
           .digest('hex').slice(0, 16);
-        const purchase = { id, source: 'sms', ...parsed, date: new Date().toISOString().slice(0, 10), receivedAt: new Date().toISOString() };
+        const recordedAt = new Date(timestamp).toISOString();
+        const purchase = { id, source: 'sms', ...parsed, date: recordedAt.slice(0, 10), timestamp: recordedAt, receivedAt };
         const stored = readJson(PURCHASES_FILE, []);
         stored.push(purchase);
         writeJson(PURCHASES_FILE, stored);
         mergePurchasesIntoState([purchase]);
-        return send(res, 200, { ok: true, purchase });
+        return send(res, 201, { ok: true, purchase });
       });
     }
 
@@ -697,19 +760,29 @@ function createAppServer(options = {}) {
     }
 
     return send(res, 405, { error: 'Method not allowed' });
-  });
+  }
+
+  const requestTimeouts = { requestTimeout: 30_000, headersTimeout: 15_000 };
+  const server = http.createServer(requestTimeouts, handleRequest);
+  const bridge = options.bridgeTls
+    ? https.createServer({ ...requestTimeouts, ...options.bridgeTls }, (req, res) => handleRequest(req, res, true))
+    : null;
 
   scheduleKplcPolling();
 
   // Run initial sync if meter configured
   const initCfg = readJson(KPLC_CONFIG_FILE, {});
-  if (initCfg.meterNumber && Number(initCfg.pollMinutes) > 0) {
-    setTimeout(() => {
+  let initialSyncTimer;
+  if (pollTimer && initCfg.meterNumber) {
+    initialSyncTimer = setTimeout(() => {
       runKplcSync().catch(err => console.error('Initial sync failed:', err.message));
     }, 3000);
   }
 
   server.on('close', () => {
+    bridge?.close();
+    clearTimeout(initialSyncTimer);
+    clearTimeout(initialUsageTick);
     if (pollTimer) clearInterval(pollTimer);
     clearInterval(usageTicker);
     for (const client of sseClients) {
@@ -718,7 +791,17 @@ function createAppServer(options = {}) {
     sseClients.clear();
   });
 
-  return { server, secret };
+  return { server, bridge, secret };
+}
+
+function redactPurchaseToken(purchase) {
+  if (!purchase || !Object.hasOwn(purchase, 'tokenFull')) return purchase;
+  const { tokenFull, ...redacted } = purchase;
+  const digits = typeof tokenFull === 'string' ? tokenFull.replace(/\D/g, '') : '';
+  if (digits.length >= 4) redacted.tokenLast4 = digits.slice(-4);
+  const fingerprint = purchaseTokenFingerprint({ tokenFull: digits });
+  if (fingerprint) redacted.tokenFingerprint = fingerprint;
+  return redacted;
 }
 
 function purchaseTokenFingerprint(purchase) {
@@ -763,14 +846,22 @@ function parseReceipt(message) {
 if (require.main === module) {
   loadDotEnv(path.join(ROOT, '.env'));
   const PORT = Number(process.env.PORT || 8787);
-  const HOST = process.env.HOST || '0.0.0.0';
-  const { server } = createAppServer();
+  const { TOKENWISE_BRIDGE_PORT, TOKENWISE_BRIDGE_HOST, TOKENWISE_BRIDGE_CERT, TOKENWISE_BRIDGE_KEY } = process.env;
+  const bridgeTls = TOKENWISE_BRIDGE_PORT ? {
+    cert: fs.readFileSync(TOKENWISE_BRIDGE_CERT),
+    key: fs.readFileSync(TOKENWISE_BRIDGE_KEY),
+    minVersion: 'TLSv1.2'
+  } : null;
+  const { server, bridge } = createAppServer({ bridgeTls });
 
-  server.listen(PORT, HOST, () => {
+  server.listen(PORT, '127.0.0.1', () => {
     console.log(`\n⚡ TokenWise v2 — Real KPLC Data`);
-    console.log(`   Dashboard: http://localhost:${PORT}`);
+    console.log(`   Dashboard: http://127.0.0.1:${PORT}`);
     console.log(`   Enter your meter number to start syncing real data from Kenya Power.\n`);
   });
+  if (bridge) {
+    bridge.listen(Number(TOKENWISE_BRIDGE_PORT), TOKENWISE_BRIDGE_HOST || '127.0.0.1');
+  }
 
   function gracefulShutdown() {
     console.log('Shutting down…');

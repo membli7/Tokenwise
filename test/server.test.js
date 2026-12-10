@@ -7,8 +7,11 @@ const http = require('node:http');
 const { createAppServer, parseReceipt, isLoopbackAddress } = require('../server');
 const { syncKplcAccount } = require('../kplc-connector');
 
-function startTestServer(options = {}) {
+function startTestServer(options = {}, initialFiles = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tokenwise-test-'));
+  for (const [name, contents] of Object.entries(initialFiles)) {
+    fs.writeFileSync(path.join(dataDir, name), JSON.stringify(contents));
+  }
   const { server, secret } = createAppServer({ dataDir, ...options });
   return new Promise(resolve => {
     server.listen(0, '127.0.0.1', () => {
@@ -207,7 +210,7 @@ test('KPLC connector syncs token history from mock KPLC endpoint and merges into
   const cfgRes = await fetch(`${srv.baseUrl}/api/kplc/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ meterNumber: '14200123456', pollMinutes: 15, syncNow: true })
+    body: JSON.stringify({ meterNumber: '14200123456', pollMinutes: 15, syncNow: true, allowThirdParty: true })
   });
   assert.equal(cfgRes.status, 200);
   const cfg = await cfgRes.json();
@@ -220,6 +223,8 @@ test('KPLC connector syncs token history from mock KPLC endpoint and merges into
   assert.equal(state.balance, 39.6);
   assert.equal(state.purchases[0].source, 'kplc');
   assert.equal(state.purchases[0].tokenLast4, '5555');
+  assert.equal(state.purchases[0].tokenFull, undefined);
+  assert.match(state.purchases[0].tokenFingerprint, /^[a-f0-9]{64}$/);
 });
 
 test('KPLC connector reports auth_required when portal returns 401/HTML login', async () => {
@@ -229,9 +234,49 @@ test('KPLC connector reports auth_required when portal returns 401/HTML login', 
     headers: { get: () => 'text/html' },
     text: async () => '<html>Login</html>'
   });
-  const res = await syncKplcAccount({ meterNumber: '14200123456' }, mockAuthFetch);
+  const res = await syncKplcAccount({ meterNumber: '14200123456', bearerToken: 'sample' }, mockAuthFetch);
   assert.equal(res.ok, false);
   assert.equal(res.status, 'auth_required');
+});
+
+test('saving a meter leaves third-party lookup disabled until explicitly enabled', async t => {
+  const requests = [];
+  const srv = await startTestServer({
+    fetchImpl: async url => { requests.push(url); throw new Error('Unexpected network request'); }
+  });
+  t.after(() => srv.close());
+  const res = await fetch(`${srv.baseUrl}/api/kplc/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ meterNumber: '14200123456', pollMinutes: 15 })
+  });
+  assert.equal(res.status, 200);
+  const config = await res.json();
+  assert.equal(config.allowThirdParty, false);
+  assert.deepEqual(requests, []);
+});
+
+test('legacy token codes are masked in both purchase stores and still deduplicate', async t => {
+  const token = '99998888777766665555';
+  const purchase = { id: 'legacy', source: 'kplc', units: 11, amount: 400, tokenFull: token };
+  const srv = await startTestServer({}, {
+    'tracker-state.json': { balance: 11, purchases: [purchase], appliances: [] },
+    'sms-purchases.json': [purchase]
+  });
+  t.after(() => srv.close());
+
+  for (const file of ['tracker-state.json', 'sms-purchases.json']) {
+    const persisted = fs.readFileSync(path.join(srv.dataDir, file), 'utf8');
+    assert.ok(!persisted.includes(token));
+    assert.match(persisted, /"tokenLast4": "5555"/);
+  }
+  const res = await fetch(`${srv.baseUrl}/api/ingest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.secret}` },
+    body: JSON.stringify({ message: `Token ${token} Units: 11 kWh Paid KSh 400` })
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).duplicate, true);
 });
 
 test('SSE /api/stream sends initial state event', async t => {
@@ -255,11 +300,11 @@ test('SSE /api/stream sends initial state event', async t => {
   assert.match(chunk, /^event: state\ndata: /);
 });
 
-test('security hardening blocks sensitive files, wildcard CORS, bad timestamps, and non-loopback UI', async t => {
+test('security hardening blocks sensitive files, cross-origin access, invalid receipts, and remote API clients', async t => {
   const srv = await startTestServer({ secret: 'test-secret-key-at-least-20-chars' });
   t.after(() => srv.close());
 
-  for (const forbidden of ['/.env', '/server.js', '/run_server.bat', '/package.json']) {
+  for (const forbidden of ['/.env', '/server.js', '/run_server.bat', '/package.json', '/data/bridge-config.json']) {
     const res = await fetch(`${srv.baseUrl}${forbidden}`);
     assert.equal(res.status, 404, `${forbidden} should not be served`);
   }
@@ -268,9 +313,36 @@ test('security hardening blocks sensitive files, wildcard CORS, bad timestamps, 
   assert.equal(indexRes.status, 200);
   assert.equal(indexRes.headers.get('x-frame-options'), 'DENY');
   assert.ok(indexRes.headers.get('content-security-policy'));
+  assert.match(indexRes.headers.get('content-security-policy'), /script-src 'self';/);
 
   const stateRes = await fetch(`${srv.baseUrl}/api/state`);
   assert.equal(stateRes.headers.get('access-control-allow-origin'), null);
+
+  for (const [path, method] of [['/api/state', 'GET'], ['/api/stream', 'GET'], ['/api/data', 'DELETE']]) {
+    const crossOrigin = await fetch(srv.baseUrl + path, {
+      method, headers: { Origin: 'https://other.example' }
+    });
+    assert.equal(crossOrigin.status, 403);
+    const remoteStatus = await new Promise((resolve, reject) => {
+      const req = http.request(srv.baseUrl + path, { method, localAddress: '127.0.0.2' }, res => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(remoteStatus, 403);
+  }
+
+  const scrape = await fetch(`${srv.baseUrl}/api/kplc/scrape`, { method: 'POST' });
+  assert.equal(scrape.status, 405);
+
+  const oversized = await fetch(`${srv.baseUrl}/api/receipts/preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: 'x'.repeat(65_536) })
+  });
+  assert.equal(oversized.status, 413);
 
   const badTsRes = await fetch(`${srv.baseUrl}/api/ingest`, {
     method: 'POST',

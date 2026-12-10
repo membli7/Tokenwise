@@ -2,6 +2,8 @@
 (async () => {
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+  const htmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => htmlEntities[char]);
 
   // ─── State ───
   let currentState = null;
@@ -121,15 +123,16 @@
     if (!chart || !analytics) return;
 
     const days = analytics.weekDays || [];
-    const maxUsage = Math.max(6, ...days.map(d => d.used));
+    const maxUsage = Math.max(6, ...days.map(d => Number(d.used) || 0));
 
     chart.innerHTML = days.map((d, i) => {
-      const heightPct = maxUsage > 0 ? (d.used / maxUsage * 100) : 0;
+      const used = Number(d.used) || 0;
+      const heightPct = used / maxUsage * 100;
       const isToday = i === days.length - 1;
       return `
-        <div class="bar-group" title="${d.date}: ${d.used.toFixed(1)} kWh (KSh ${d.cost})">
+        <div class="bar-group" title="${escapeHtml(d.date)}: ${used.toFixed(1)} kWh (KSh ${Number(d.cost)})">
           <div class="bar ${isToday ? 'today' : ''}" style="height:${Math.max(2, heightPct)}%"></div>
-          <label>${d.label}</label>
+          <label>${escapeHtml(d.label)}</label>
         </div>
       `;
     }).join('');
@@ -169,7 +172,7 @@
       topEl.innerHTML = `
         <div class="appliance-icon">${getApplianceEmoji(app.name)}</div>
         <div>
-          <strong>${app.name}</strong>
+          <strong>${escapeHtml(app.name)}</strong>
           <span>${dailyKwh.toFixed(1)} kWh/day — your biggest consumer</span>
         </div>
         <b>KSh ${Math.round(dailyKwh * 17.5)}/day</b>
@@ -199,8 +202,8 @@
           <header>
             <div class="appliance-icon">${getApplianceEmoji(app.name)}</div>
             <div>
-              <h3>${app.name}</h3>
-              <p>${app.watts}W × ${app.hours}h/day</p>
+              <h3>${escapeHtml(app.name)}</h3>
+              <p>${Number(app.watts)}W × ${Number(app.hours)}h/day</p>
             </div>
           </header>
           <span class="cost">${dailyKwh.toFixed(2)} kWh/day ≈ KSh ${dailyCost.toFixed(0)}/day</span>
@@ -243,7 +246,7 @@
     list.innerHTML = sorted.slice(0, 50).map(p => {
       const dateStr = p.date || 'Unknown';
       const sourceLabel = p.source === 'kplc' ? '🏢 KPLC' : p.source === 'sms' ? '📱 SMS' : '✍️ Manual';
-      const tokenInfo = p.tokenFull ? formatToken(p.tokenFull) : (p.tokenLast4 ? `****${p.tokenLast4}` : '');
+      const tokenInfo = p.tokenLast4 ? `****${escapeHtml(p.tokenLast4)}` : '';
       const receiptInfo = p.receiptNo ? ` | Rcpt: ${p.receiptNo}` : '';
       const payMethod = p.paymentMethod && p.paymentMethod !== 'Unknown' ? ` | ${p.paymentMethod}` : '';
       
@@ -252,9 +255,9 @@
           <div class="history-icon">⚡</div>
           <div>
             <strong>KSh ${Number(p.amount).toLocaleString()} → ${Number(p.units).toFixed(1)} kWh</strong>
-            <span>${dateStr} | ${sourceLabel}${payMethod}${receiptInfo}</span>
+            <span>${escapeHtml(dateStr)} | ${sourceLabel}${escapeHtml(payMethod)}${escapeHtml(receiptInfo)}</span>
             ${tokenInfo ? `<span class="token-code">${tokenInfo}</span>` : ''}
-            ${p.concepts && p.concepts.length > 0 ? renderConcepts(p.concepts) : ''}
+            ${Array.isArray(p.concepts) && p.concepts.length > 0 ? renderConcepts(p.concepts) : ''}
           </div>
           <b>+${Number(p.units).toFixed(1)}</b>
         </div>
@@ -275,14 +278,8 @@
       'FIXEDCHARGES': 'Fixed Charge'
     };
     return `<details class="cost-breakdown"><summary>Cost breakdown</summary><div class="concepts">${
-      concepts.map(c => `<span>${labels[c.codConcept] || c.codConcept}: KSh ${Number(c.amount).toFixed(2)}</span>`).join('')
+      concepts.filter(Boolean).map(c => `<span>${escapeHtml(Object.hasOwn(labels, c.codConcept) ? labels[c.codConcept] : c.codConcept)}: KSh ${Number(c.amount).toFixed(2)}</span>`).join('')
     }</div></details>`;
-  }
-
-  function formatToken(token) {
-    // Format as XXXX-XXXX-XXXX-XXXX-XXXX
-    const digits = token.replace(/\D/g, '');
-    return digits.match(/.{1,4}/g)?.join('-') || token;
   }
 
   // ─── Sync status bar ───
@@ -318,7 +315,7 @@
 
     if (status.sources && status.sources.length > 0) {
       sources.innerHTML = status.sources.map(s => 
-        `<span class="source-badge ${s.ok ? 'ok' : 'fail'}">${s.ok ? '✅' : '❌'} ${s.name}${s.count > 0 ? ` (${s.count})` : ''}</span>`
+        `<span class="source-badge ${s.ok ? 'ok' : 'fail'}">${s.ok ? '✅' : '❌'} ${escapeHtml(s.name)}${s.count > 0 ? ` (${Number(s.count)})` : ''}</span>`
       ).join(' ');
     }
 
@@ -334,8 +331,8 @@
       <div class="source-item">
         <span class="source-dot ${s.ok ? 'online' : (s.authRequired ? 'warn' : 'offline')}">●</span>
         <div>
-          <strong>${s.name}</strong>
-          <small>${s.ok ? `${s.count} record(s) fetched` : (s.error || 'Not connected')}</small>
+          <strong>${escapeHtml(s.name)}</strong>
+          <small>${s.ok ? `${Number(s.count)} record(s) fetched` : escapeHtml(s.error || 'Not connected')}</small>
         </div>
       </div>
     `).join('');
@@ -516,6 +513,7 @@
             meterNumber: kplcForm.meterNumber.value,
             bearerToken: kplcForm.bearerToken.value,
             pollMinutes: Number(kplcForm.pollMinutes.value),
+            allowThirdParty: kplcForm.allowThirdParty.checked,
             syncNow: true
           })
         });
@@ -548,6 +546,7 @@
             meterNumber: settingsForm.meterNumber.value,
             bearerToken: settingsForm.bearerToken.value,
             pollMinutes: Number(settingsForm.pollMinutes.value),
+            allowThirdParty: settingsForm.allowThirdParty.checked,
             syncNow: true
           })
         });
@@ -668,17 +667,11 @@
     
     // Load KPLC config into forms
     const cfg = await api('/api/kplc/config');
-    if (cfg.meterNumber) {
-      const kplcFormEl = $('#kplc-form');
-      if (kplcFormEl) kplcFormEl.querySelector('[name="meterNumber"]').value = cfg.meterNumber;
-      const settingsFormEl = $('#settings-meter-form');
-      if (settingsFormEl) {
-        settingsFormEl.meterNumber.value = cfg.meterNumber;
-        const pollSelect = settingsFormEl.pollMinutes;
-        for (const opt of pollSelect.options) {
-          if (Number(opt.value) === cfg.pollMinutes) opt.selected = true;
-        }
-      }
+    for (const form of [kplcForm, settingsForm].filter(Boolean)) {
+      form.meterNumber.value = cfg.meterNumber || '';
+      form.allowThirdParty.checked = cfg.allowThirdParty === true;
+      const interval = String(cfg.pollMinutes);
+      form.pollMinutes.value = [...form.pollMinutes.options].some(option => option.value === interval) ? interval : '0';
     }
   } catch (e) {
     console.error('Failed to load initial state', e);

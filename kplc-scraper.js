@@ -21,6 +21,7 @@ try {
 
 const path = require('path');
 const fs = require('fs');
+const PORTAL_ORIGIN = 'https://selfservice.kplc.co.ke';
 // Lazy-load to avoid circular dependency
 let _connector;
 function getConnector() {
@@ -79,7 +80,7 @@ async function scrapeKplcPortal(config) {
     };
   }
 
-  const chromePath = config.chromePath || findBrowser();
+  const chromePath = process.env.TOKENWISE_BROWSER_PATH || findBrowser();
   if (!chromePath) {
     return {
       ok: false,
@@ -106,10 +107,8 @@ async function scrapeKplcPortal(config) {
   try {
     browser = await puppeteer.launch({
       executablePath: chromePath,
-      headless: headless ? 'new' : false,
+      headless,
       args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
         '--disable-dev-shm-usage',
         '--disable-gpu',
         '--window-size=1280,800'
@@ -124,7 +123,9 @@ async function scrapeKplcPortal(config) {
     const apiResponses = [];
     page.on('response', async (response) => {
       const url = response.url();
-      if (url.includes('/api/') && response.status() === 200) {
+      const endpoint = new URL(url);
+      if (endpoint.origin === PORTAL_ORIGIN &&
+          endpoint.pathname.startsWith('/api/') && response.status() === 200) {
         try {
           const contentType = response.headers()['content-type'] || '';
           if (contentType.includes('json')) {
@@ -137,13 +138,16 @@ async function scrapeKplcPortal(config) {
 
     // Navigate to self-service portal
     console.log('[KPLC Scraper] Navigating to selfservice.kplc.co.ke...');
-    await page.goto('https://selfservice.kplc.co.ke/', { 
+    await page.goto(PORTAL_ORIGIN, {
       waitUntil: 'networkidle2', 
       timeout 
     });
 
     // Wait for page to load
     await new Promise(r => setTimeout(r, 3000));
+    if (new URL(page.url()).origin !== PORTAL_ORIGIN) {
+      throw new Error('The browser left the Kenya Power portal');
+    }
 
     // Check if there's a search/lookup field for meter number
     const searchSelectors = [
@@ -223,7 +227,7 @@ async function scrapeKplcPortal(config) {
         const userInput = await page.$('input[name*="user"], input[name*="email"], input[type="email"]');
         const passInput = await page.$('input[name*="pass"], input[type="password"]');
         
-        if (userInput && passInput) {
+        if (userInput && passInput && new URL(page.url()).origin === PORTAL_ORIGIN) {
           await userInput.type(config.username, { delay: 30 });
           await passInput.type(config.password, { delay: 30 });
           
@@ -240,10 +244,10 @@ async function scrapeKplcPortal(config) {
 
     // Also try direct API URL in the browser context (uses the page's cookies)
     try {
-      const apiUrl = `https://selfservice.kplc.co.ke/api/publicData/4/newContractList?serialNumberMeter=${encodeURIComponent(meter)}`;
+      const apiUrl = `${PORTAL_ORIGIN}/api/publicData/4/newContractList?serialNumberMeter=${encodeURIComponent(meter)}`;
       const apiPage = await browser.newPage();
       const apiRes = await apiPage.goto(apiUrl, { waitUntil: 'networkidle2', timeout: 10000 });
-      if (apiRes && apiRes.status() === 200) {
+      if (apiRes && apiRes.status() === 200 && new URL(apiPage.url()).origin === PORTAL_ORIGIN) {
         const text = await apiPage.evaluate(() => document.body.innerText);
         try {
           const json = JSON.parse(text);

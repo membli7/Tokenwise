@@ -198,11 +198,12 @@
               <label>Bearer token <small>(optional — for extra data from selfservice.kplc.co.ke)</small>
                 <input name="bearerToken" type="password" placeholder="Paste from selfservice portal DevTools" />
               </label>
+              <label><input type="checkbox" name="allowThirdParty" /> Allow lookup through denniskabui.com using my meter number</label>
               <label>Auto-sync interval
                 <select name="pollMinutes">
                   <option value="0">Manual only</option>
                   <option value="5">Every 5 minutes</option>
-                  <option value="15" selected>Every 15 minutes</option>
+                  <option value="15">Every 15 minutes</option>
                   <option value="30">Every 30 minutes</option>
                   <option value="60">Every hour</option>
                 </select>
@@ -298,11 +299,13 @@
       <p class="modal-note">Optional purchase-history sync uses a third-party lookup or a Kenya Power self-service session.</p>
       <label>Prepaid meter number<input required name="meterNumber" placeholder="e.g. 14200123456"></label>
       <label>Portal Bearer / session token (optional)<input name="bearerToken" type="password" placeholder="Paste from selfservice.kplc.co.ke DevTools"></label>
+      <label><input type="checkbox" name="allowThirdParty" /> Allow lookup through denniskabui.com using my meter number</label>
       <label>Auto-sync interval
         <select name="pollMinutes">
           <option value="0">Manual only</option>
           <option value="5">Every 5 minutes</option>
-          <option value="15" selected>Every 15 minutes</option>
+          <option value="15">Every 15 minutes</option>
+          <option value="30">Every 30 minutes</option>
           <option value="60">Every hour</option>
         </select>
       </label>

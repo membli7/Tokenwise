@@ -10,7 +10,7 @@
     "test": "node --test test/server.test.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=24"
   },
   "dependencies": {
     "puppeteer-core": "^25.19.0"

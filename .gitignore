@@ -1,0 +1,7 @@
+.env
+.env.*
+data/
+backup/
+node_modules/
+*.pem
+*.key

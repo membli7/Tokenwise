@@ -4,21 +4,13 @@
  * Connects to real Kenya Power data sources:
  *  1. Dennis Kabui's public KPLC Token API (no auth needed — just meter number)
  *  2. KPLC Self-Service Portal (selfservice.kplc.co.ke) with Bearer token
- *  3. Puppeteer-based scraping of selfservice.kplc.co.ke (optional fallback)
  * 
  * Zero external dependencies for core functionality (uses Node built-in fetch).
- * Puppeteer is optional and only loaded if installed.
  */
 const crypto = require('crypto');
 
 const KPLC_PUBLIC_API = 'https://denniskabui.com/projects/my-kplc-token/api/tokens';
 const KPLC_SELFSERVICE_BASE = 'https://selfservice.kplc.co.ke';
-
-// Try to load scraper (optional — only if puppeteer-core is installed)
-let scrapeKplcPortal;
-try {
-  scrapeKplcPortal = require('./kplc-scraper').scrapeKplcPortal;
-} catch { /* scraper not available */ }
 
 // ─── Tariff bands (EPRA gazetted, effective 2024/2025) ───
 const TARIFF_BANDS = [
@@ -77,7 +69,9 @@ function normalizeTokenItem(item, meterNumber) {
   // Token number
   const rawToken = String(item.tokenNo ?? item.token ?? item.tokenNumber ?? item.pin ?? '').replace(/[^0-9]/g, '');
   const tokenLast4 = rawToken.length >= 4 ? rawToken.slice(-4) : null;
-  const tokenFull = rawToken.length >= 16 ? rawToken : null;
+  const tokenFingerprint = rawToken.length === 20
+    ? crypto.createHash('sha256').update(rawToken).digest('hex')
+    : null;
 
   // Receipt number
   const receiptNo = item.recptNo ?? item.receiptNumber ?? item.receipt ?? null;
@@ -113,7 +107,7 @@ function normalizeTokenItem(item, meterNumber) {
     meterNumber: meterNumber || null,
     meterLast4: meterNumber ? String(meterNumber).slice(-4) : null,
     tokenLast4,
-    tokenFull,
+    tokenFingerprint,
     receiptNo,
     paymentMethod,
     concepts,
@@ -147,13 +141,13 @@ async function fetchFromPublicAPI(meterNumber, fetchImpl) {
   try {
     const res = await fetchImpl(url, {
       method: 'GET',
+      redirect: 'error',
       headers: {
         'Accept': 'application/json',
         'User-Agent': 'TokenWise-KPLC-Tracker/2.0'
       },
       signal: controller.signal
     });
-    clearTimeout(timer);
 
     if (!res.ok) {
       return { ok: false, error: `Public API returned HTTP ${res.status}`, purchases: [] };
@@ -173,11 +167,9 @@ async function fetchFromPublicAPI(meterNumber, fetchImpl) {
     return {
       ok: true,
       source: 'public_api',
-      purchases,
-      raw: json
+      purchases
     };
   } catch (err) {
-    clearTimeout(timer);
     return {
       ok: false,
       error: err.name === 'AbortError'
@@ -185,12 +177,14 @@ async function fetchFromPublicAPI(meterNumber, fetchImpl) {
         : (err.message || 'Network error reaching public API'),
       purchases: []
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 // ─── Source 2: KPLC Self-Service Portal ───
-async function fetchFromSelfService(meterNumber, bearerToken, fetchImpl, baseUrl) {
-  const base = (baseUrl || KPLC_SELFSERVICE_BASE).replace(/\/+$/, '');
+async function fetchFromSelfService(meterNumber, bearerToken, fetchImpl) {
+  const base = KPLC_SELFSERVICE_BASE;
   const endpoints = [
     `${base}/api/publicData/4/newContractList?serialNumberMeter=${encodeURIComponent(meterNumber)}`,
     `${base}/api/publicData/2.0.1/newContractList?serialNumberMeter=${encodeURIComponent(meterNumber)}`,
@@ -217,8 +211,7 @@ async function fetchFromSelfService(meterNumber, bearerToken, fetchImpl, baseUrl
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     try {
-      const res = await fetchImpl(url, { method: 'GET', headers, signal: controller.signal });
-      clearTimeout(timer);
+      const res = await fetchImpl(url, { method: 'GET', redirect: 'error', headers, signal: controller.signal });
 
       if (res.status === 401 || res.status === 403) {
         sawAuthError = true;
@@ -264,14 +257,14 @@ async function fetchFromSelfService(meterNumber, bearerToken, fetchImpl, baseUrl
         ok: purchases.length > 0 || contractInfo !== null,
         source: 'selfservice_portal',
         purchases,
-        contractInfo,
-        raw: json
+        contractInfo
       };
     } catch (err) {
-      clearTimeout(timer);
       lastError = err.name === 'AbortError'
         ? 'KPLC portal request timed out'
-        : (err.message || 'Network error reaching KPLC portal');
+        : 'Network error reaching KPLC portal';
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -311,7 +304,7 @@ async function syncKplcAccount(config, fetchImpl = globalThis.fetch) {
     return {
       ok: false,
       status: 'unreachable',
-      message: 'Fetch API unavailable. Upgrade to Node.js 18+.',
+      message: 'Fetch API unavailable. Use Node.js 24 LTS.',
       purchases: [],
       sources: [],
       checkedAt
@@ -323,25 +316,25 @@ async function syncKplcAccount(config, fetchImpl = globalThis.fetch) {
   const sourceResults = [];
   let contractInfo = null;
 
-  // ── Source 1: Public API (always tried first, no auth needed) ──
-  const publicResult = await fetchFromPublicAPI(meter, fetchImpl);
-  sourceResults.push({
-    name: 'KPLC Token API (Public)',
-    ok: publicResult.ok,
-    count: publicResult.purchases.length,
-    error: publicResult.error || null
-  });
-  
-  for (const p of publicResult.purchases) {
-    if (!seenIds.has(p.id)) {
-      allPurchases.push(p);
-      seenIds.add(p.id);
+  if (config.allowThirdParty === true) {
+    const publicResult = await fetchFromPublicAPI(meter, fetchImpl);
+    sourceResults.push({
+      name: 'Third-party token lookup',
+      ok: publicResult.ok,
+      count: publicResult.purchases.length,
+      error: publicResult.error || null
+    });
+    for (const p of publicResult.purchases) {
+      if (!seenIds.has(p.id)) {
+        allPurchases.push(p);
+        seenIds.add(p.id);
+      }
     }
   }
 
   // ── Source 2: Self-Service Portal (tried if Bearer token provided) ──
   if (config.bearerToken) {
-    const portalResult = await fetchFromSelfService(meter, config.bearerToken, fetchImpl, config.baseUrl);
+    const portalResult = await fetchFromSelfService(meter, config.bearerToken, fetchImpl);
     sourceResults.push({
       name: 'KPLC Self-Service Portal',
       ok: portalResult.ok,
@@ -370,47 +363,6 @@ async function syncKplcAccount(config, fetchImpl = globalThis.fetch) {
     });
   }
 
-  // ── Source 3: Puppeteer Scraper (tried if available and other sources didn't get data) ──
-  if (scrapeKplcPortal && allPurchases.length === 0 && config.useScraper !== false) {
-    try {
-      const scraperResult = await scrapeKplcPortal({
-        meterNumber: meter,
-        username: config.username,
-        password: config.password,
-        chromePath: config.chromePath,
-        headless: config.headless !== false,
-        timeout: 30000
-      });
-      sourceResults.push({
-        name: 'KPLC Portal Scraper (Puppeteer)',
-        ok: scraperResult.ok,
-        count: scraperResult.purchases.length,
-        error: scraperResult.error || scraperResult.message || null
-      });
-      if (scraperResult.contractInfo) contractInfo = scraperResult.contractInfo;
-      for (const p of scraperResult.purchases || []) {
-        if (!seenIds.has(p.id)) {
-          allPurchases.push(p);
-          seenIds.add(p.id);
-        }
-      }
-    } catch (err) {
-      sourceResults.push({
-        name: 'KPLC Portal Scraper (Puppeteer)',
-        ok: false,
-        count: 0,
-        error: err.message
-      });
-    }
-  } else if (!scrapeKplcPortal) {
-    sourceResults.push({
-      name: 'KPLC Portal Scraper (Puppeteer)',
-      ok: false,
-      count: 0,
-      error: 'Not installed. Run: npm install puppeteer-core'
-    });
-  }
-
   // Sort purchases newest first
   allPurchases.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
@@ -423,6 +375,9 @@ async function syncKplcAccount(config, fetchImpl = globalThis.fetch) {
   } else if (anyOk && allPurchases.length === 0) {
     status = 'no_records';
     message = `Connected to KPLC but no token records found for meter ${meter}. Double-check the meter number.`;
+  } else if (sourceResults.some(source => source.authRequired) && config.allowThirdParty !== true) {
+    status = 'auth_required';
+    message = sourceResults.find(source => source.authRequired).error;
   } else {
     const errors = sourceResults.map(s => s.error).filter(Boolean).join('; ');
     status = 'error';

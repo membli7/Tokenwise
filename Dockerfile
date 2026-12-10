@@ -1,16 +1,12 @@
 # Use official Node LTS image
-FROM node:18-alpine AS base
+FROM node:24-alpine
 WORKDIR /app
 
-# Install dependencies (only package.json needed)
-COPY package.json package-lock.json* ./
-RUN npm ci --only=production
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 
-# Copy application code
-COPY . .
+COPY server.js kplc-connector.js kplc-scraper.js index.html app.js styles.css alerts.css ./
+RUN mkdir /app/data && chown node:node /app/data
+USER node
 
-# Expose the port the app runs on
-EXPOSE 8787
-
-# Run the server (binds to 0.0.0.0 by default)
 CMD ["node","server.js"]
