@@ -1,0 +1,12 @@
+{
+  "balance": 0,
+  "alertAt": 5,
+  "readingDate": "2026-11-30",
+  "purchases": [],
+  "appliances": [],
+  "dailyUsage": {},
+  "meterNumber": "141284183747",
+  "contractInfo": null,
+  "lastSyncAt": null,
+  "updatedAt": "2026-11-30T23:22:07.038Z"
+}

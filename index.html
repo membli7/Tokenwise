@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TokenWise | Real KPLC Token Tracker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="alerts.css" />
+</head>
+<body>
+  <div class="container">
+    <header>
+      <a class="brand" href="#top" aria-label="TokenWise home">
+        <span class="brand-mark" aria-hidden="true">⚡</span>
+        <span>token<span class="brand-mark">wise</span></span>
+      </a>
+      <nav aria-label="Main navigation">
+        <a class="active" href="#dashboard">Dashboard</a>
+        <a href="#appliances">Appliances</a>
+        <a href="#history">History</a>
+        <a href="#settings">Settings</a>
+      </nav>
+      <button id="theme-toggle" class="icon-button" aria-label="Toggle colour theme">◐</button>
+    </header>
+
+    <main id="top">
+      <!-- ═══ Dashboard ═══ -->
+      <section class="welcome" id="dashboard">
+        <div>
+          <p class="eyebrow">KPLC prepaid companion</p>
+          <h1>Know where every <em>unit</em> goes.</h1>
+          <p class="intro">Log your prepaid meter readings and top-ups to estimate when you’ll need more units.</p>
+        </div>
+        <div class="welcome-actions">
+          <button class="primary" data-open="reading-modal">Log meter reading</button>
+          <button class="secondary" data-open="purchase-modal">Log top-up</button>
+        </div>
+      </section>
+
+      <!-- ═══ Sync Status Bar ═══ -->
+      <div id="sync-bar" class="sync-bar" hidden>
+        <span id="sync-bar-icon">●</span>
+        <span id="sync-bar-text">Not connected</span>
+        <span id="sync-bar-time" class="sync-time"></span>
+        <span id="sync-bar-sources" class="sync-sources"></span>
+      </div>
+
+      <!-- ═══ Balance Grid ═══ -->
+      <section class="balance-grid" aria-label="Meter balance and usage">
+        <article class="balance-card">
+          <div class="card-top">
+            <span class="eyebrow">Last meter balance</span>
+            <span id="status-pill" class="pill" aria-live="polite" hidden></span>
+          </div>
+          <div class="big-number"><span id="balance-units">—</span> <small>kWh</small></div>
+          <p id="balance-message">Log the units shown on your meter to get started.</p>
+          <div class="meter"><span id="meter-fill"></span></div>
+          <div class="meter-labels">
+            <span>0 kWh</span>
+            <span id="alert-label">Alert at 5 kWh</span>
+            <span id="meter-max-label">30 kWh</span>
+          </div>
+          <div class="balance-actions">
+            <span id="updated-at"></span>
+          </div>
+        </article>
+        <article class="stat-card accent-yellow">
+          <span>Used today</span>
+          <strong id="today-used">0.0 <small>kWh</small></strong>
+          <p id="today-cost">≈ KSh 0</p>
+          <i>↘</i>
+        </article>
+        <article class="stat-card accent-blue">
+          <span>Average daily use</span>
+          <strong id="daily-average">0.0 <small>kWh</small></strong>
+          <p id="monthly-projection">≈ KSh 0 / month</p>
+          <i>◴</i>
+        </article>
+      </section>
+
+      <!-- ═══ Low Balance Alert ═══ -->
+      <div id="low-balance-alert" class="low-balance-alert" role="alert" hidden></div>
+
+      <!-- ═══ Usage Chart + Insights ═══ -->
+      <section class="content-grid">
+        <article class="panel usage-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Your usage</p>
+              <h2>This week</h2>
+            </div>
+            <select id="chart-view" aria-label="Select chart range">
+              <option value="week">This week</option>
+              <option value="month">This month</option>
+            </select>
+          </div>
+          <div class="chart-wrap">
+            <div class="chart-y"><span>6</span><span>4</span><span>2</span><span>0</span></div>
+            <div id="usage-chart" class="usage-chart" aria-label="Electricity usage bar chart"></div>
+          </div>
+          <div class="chart-summary">
+            <span><b id="week-total">0 kWh</b> used this week</span>
+            <span><b id="week-vs">0%</b> change</span>
+          </div>
+        </article>
+
+        <article class="panel insights-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Account summary</p>
+              <h2 id="insights-title">Your KPLC account</h2>
+            </div>
+            <span class="spark" aria-hidden="true">✦</span>
+          </div>
+          <div id="account-summary" class="account-summary">
+            <div class="summary-row">
+              <span>Meter</span>
+              <strong id="summary-meter">Not configured</strong>
+            </div>
+            <div class="summary-row">
+              <span>Total purchased</span>
+              <strong id="summary-total-units">0 kWh</strong>
+            </div>
+            <div class="summary-row">
+              <span>Total spent</span>
+              <strong id="summary-total-spent">KSh 0</strong>
+            </div>
+            <div class="summary-row">
+              <span>Avg rate</span>
+              <strong id="summary-avg-rate">KSh 0/kWh</strong>
+            </div>
+            <div class="summary-row">
+              <span>This month</span>
+              <strong id="summary-month-spent">KSh 0</strong>
+            </div>
+            <div class="summary-row">
+              <span>Estimated days at last reading</span>
+              <strong id="summary-days-left">—</strong>
+            </div>
+          </div>
+          <div id="top-appliance" class="appliance-highlight" hidden></div>
+        </article>
+      </section>
+
+      <!-- ═══ Appliance Calculator ═══ -->
+      <section id="appliances" class="appliance-section">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Appliance calculator</p>
+            <h2>What does it cost to run?</h2>
+            <p>Add the appliances you use and set their usual daily running time.</p>
+          </div>
+          <button class="secondary" data-open="appliance-modal">+ Add appliance</button>
+        </div>
+        <div id="appliance-list" class="appliance-list"></div>
+      </section>
+
+      <!-- ═══ Token History ═══ -->
+      <section id="history" class="history-section">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Recent activity</p>
+            <h2>Token purchase history</h2>
+            <p id="history-subtitle">Real data from your KPLC account</p>
+          </div>
+          <div class="sync-actions">
+            <span id="sync-status" aria-live="polite"></span>
+            <button id="kplc-connect-btn" class="quiet-button" data-open="kplc-modal">⚙ KPLC Settings</button>
+            <button id="sync-now" class="quiet-button">🔄 Sync now</button>
+            <button id="clear-data" class="quiet-button danger-text">🗑 Clear data</button>
+          </div>
+        </div>
+        <div id="kplc-status-note" class="kplc-status-note" hidden></div>
+        <div id="history-list" class="history-list"></div>
+        <p id="history-empty" class="empty-state" hidden>
+          No token purchases yet. Connect your KPLC meter or add a purchase manually.
+        </p>
+      </section>
+
+      <!-- ═══ Settings ═══ -->
+      <section id="settings" class="settings-section">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Configuration</p>
+            <h2>KPLC Account Settings</h2>
+          </div>
+        </div>
+        <div class="settings-grid">
+          <div class="settings-card">
+            <h3>🔌 Meter Connection</h3>
+            <form id="settings-meter-form">
+              <label>Prepaid meter number
+                <input name="meterNumber" type="text" placeholder="e.g. 14200123456" pattern="\d{6,}" />
+              </label>
+              <label>Bearer token <small>(optional — for extra data from selfservice.kplc.co.ke)</small>
+                <input name="bearerToken" type="password" placeholder="Paste from selfservice portal DevTools" />
+              </label>
+              <label>Auto-sync interval
+                <select name="pollMinutes">
+                  <option value="0">Manual only</option>
+                  <option value="5">Every 5 minutes</option>
+                  <option value="15" selected>Every 15 minutes</option>
+                  <option value="30">Every 30 minutes</option>
+                  <option value="60">Every hour</option>
+                </select>
+              </label>
+              <div class="form-actions">
+                <button class="primary" type="submit">Save & Sync</button>
+                <button class="secondary" type="button" id="settings-sync-btn">Test Connection</button>
+              </div>
+            </form>
+          </div>
+          <div class="settings-card">
+            <h3>📊 Data Sources</h3>
+            <div id="source-status" class="source-list">
+              <div class="source-item">
+                <span class="source-dot offline">●</span>
+                <div>
+                  <strong>Third-party token lookup</strong>
+                  <small>Sends your meter number to an external service</small>
+                </div>
+              </div>
+              <div class="source-item">
+                <span class="source-dot offline">●</span>
+                <div>
+                  <strong>KPLC Self-Service Portal</strong>
+                  <small>Requires Bearer token from selfservice.kplc.co.ke</small>
+                </div>
+              </div>
+            </div>
+            <h3 style="margin-top:20px">ℹ️ How to get a Bearer token</h3>
+            <ol class="how-to-list">
+              <li>Go to <code>selfservice.kplc.co.ke</code> and log in</li>
+              <li>Open Developer Tools (F12) → Network tab</li>
+              <li>Look for any API request and copy the <code>Authorization: Bearer ...</code> header value</li>
+              <li>Paste it in the Bearer token field above</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>TokenWise v2 · Independent prepaid meter companion</footer>
+  </div>
+
+  <!-- ═══ Modals ═══ -->
+  <dialog id="purchase-modal">
+    <form method="dialog" id="purchase-form">
+      <button class="close" value="cancel" formnovalidate aria-label="Close">×</button>
+      <p class="eyebrow">New purchase</p>
+      <h2>Log a top-up</h2>
+      <label>Purchase SMS (optional)
+        <textarea name="message" rows="3" maxlength="2000" spellcheck="false" autocomplete="off" placeholder="Paste your Kenya Power token message"></textarea>
+      </label>
+      <button class="secondary" id="preview-receipt" type="button">Fill from SMS</button>
+      <p class="modal-note" id="receipt-status" role="status" hidden></p>
+      <label>Amount paid (KSh)<input required name="amount" type="number" min="0.01" step="0.01" placeholder="e.g. 500"></label>
+      <label>Units loaded (kWh)<input required name="units" type="number" min="0.01" step="0.01" placeholder="e.g. 21.5"></label>
+      <label>When you loaded the token<input required name="timestamp" type="datetime-local"></label>
+      <p class="modal-note" role="alert" hidden></p>
+      <button class="primary" value="default">Save top-up</button>
+    </form>
+  </dialog>
+
+  <dialog id="reading-modal">
+    <form method="dialog" id="reading-form">
+      <button class="close" value="cancel" formnovalidate aria-label="Close">×</button>
+      <p class="eyebrow">Meter update</p>
+      <h2>Log a meter reading</h2>
+      <p class="modal-note">Enter the remaining units shown on your prepaid meter.</p>
+      <label>Units remaining (kWh)<input required name="balance" type="number" min="0" step="0.01" placeholder="e.g. 13.2"></label>
+      <label>When you checked the meter<input required name="timestamp" type="datetime-local"></label>
+      <p class="modal-note" role="alert" hidden></p>
+      <button class="primary" value="default">Save reading</button>
+    </form>
+  </dialog>
+
+  <dialog id="appliance-modal">
+    <form method="dialog" id="appliance-form">
+      <button class="close" value="cancel" formnovalidate aria-label="Close">×</button>
+      <p class="eyebrow">Your appliance</p>
+      <h2>Add an appliance</h2>
+      <label>Appliance name<input required name="name" placeholder="e.g. Microwave"></label>
+      <label>Power rating (watts)<input required name="watts" type="number" min="1" placeholder="e.g. 1200"></label>
+      <label>Hours used per day<input required name="hours" type="number" min="0.05" max="24" step="0.05" placeholder="e.g. 0.25"></label>
+      <button class="primary" value="default">Add appliance</button>
+    </form>
+  </dialog>
+
+  <dialog id="kplc-modal">
+    <form method="dialog" id="kplc-form">
+      <button class="close" value="cancel" formnovalidate aria-label="Close">×</button>
+      <p class="eyebrow">KPLC Connection</p>
+      <h2>Connect your KPLC meter</h2>
+      <p class="modal-note">Optional purchase-history sync uses a third-party lookup or a Kenya Power self-service session.</p>
+      <label>Prepaid meter number<input required name="meterNumber" placeholder="e.g. 14200123456"></label>
+      <label>Portal Bearer / session token (optional)<input name="bearerToken" type="password" placeholder="Paste from selfservice.kplc.co.ke DevTools"></label>
+      <label>Auto-sync interval
+        <select name="pollMinutes">
+          <option value="0">Manual only</option>
+          <option value="5">Every 5 minutes</option>
+          <option value="15" selected>Every 15 minutes</option>
+          <option value="60">Every hour</option>
+        </select>
+      </label>
+      <button class="primary" value="default">Save & Sync KPLC</button>
+    </form>
+  </dialog>
+
+  <dialog id="usage-modal">
+    <form method="dialog" id="usage-form">
+      <button class="close" value="cancel" formnovalidate aria-label="Close">×</button>
+      <p class="eyebrow">Log usage</p>
+      <h2>Record daily usage</h2>
+      <p class="modal-note">Manually log how many kWh you used today (or check your meter).</p>
+      <label>Units used (kWh)<input required name="used" type="number" min="0.1" step="0.1" placeholder="e.g. 4.5"></label>
+      <label>Date<input required name="date" type="date"></label>
+      <button class="primary" value="default">Log usage</button>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

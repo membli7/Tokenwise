@@ -1,0 +1,29 @@
+{
+  "ok": false,
+  "status": "error",
+  "message": "Could not fetch data: Public API returned HTTP 404; No Bearer token configured. Optional: grab one from selfservice.kplc.co.ke for extra data.; Connected to KPLC portal but no token records were found. The portal may require login for your meter.",
+  "sources": [
+    {
+      "name": "KPLC Token API (Public)",
+      "ok": false,
+      "count": 0,
+      "error": "Public API returned HTTP 404"
+    },
+    {
+      "name": "KPLC Self-Service Portal",
+      "ok": false,
+      "count": 0,
+      "error": "No Bearer token configured. Optional: grab one from selfservice.kplc.co.ke for extra data.",
+      "authRequired": true
+    },
+    {
+      "name": "KPLC Portal Scraper (Puppeteer)",
+      "ok": false,
+      "count": 0,
+      "error": "Connected to KPLC portal but no token records were found. The portal may require login for your meter."
+    }
+  ],
+  "addedCount": 0,
+  "totalRecords": 0,
+  "checkedAt": "2026-11-30T23:26:17.479Z"
+}

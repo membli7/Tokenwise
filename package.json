@@ -1,0 +1,18 @@
+{
+  "name": "tokenwise",
+  "version": "2.0.0",
+  "description": "Real KPLC prepaid token tracker — syncs actual purchase data from Kenya Power, tracks usage, and projects costs",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "scrape": "node -e \"require('./kplc-scraper').scrapeKplcPortal({meterNumber:process.argv[1],headless:false}).then(r=>console.log(JSON.stringify(r,null,2)))\"",
+    "test": "node --test test/server.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "puppeteer-core": "^25.19.0"
+  }
+}
